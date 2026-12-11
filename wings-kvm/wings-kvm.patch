@@ -1,0 +1,59 @@
+diff --git a/environment/docker/container.go b/environment/docker/container.go
+index 573d0ec..23e15d7 100644
+--- a/environment/docker/container.go
++++ b/environment/docker/container.go
+@@ -324,6 +324,9 @@ func (e *Environment) Create() error {
+ 		UsernsMode:  container.UsernsMode(cfg.Docker.UsernsMode),
+ 	}
+ 
++	// Optional /dev/kvm passthrough for QEMU based eggs (see kvm.go).
++	applyKVM(hostConf, evs)
++
+ 	if _, err := e.client.ContainerCreate(ctx, conf, hostConf, nil, nil, e.Id); err != nil {
+ 		return errors.Wrap(err, "environment/docker: failed to create container")
+ 	}
+diff --git a/environment/docker/kvm.go b/environment/docker/kvm.go
+new file mode 100644
+index 0000000..2ac9d43
+--- /dev/null
++++ b/environment/docker/kvm.go
+@@ -0,0 +1,39 @@
++package docker
++
++import (
++	"os"
++	"strconv"
++	"syscall"
++
++	"github.com/apex/log"
++	"github.com/docker/docker/api/types/container"
++)
++
++// applyKVM passes the host's /dev/kvm device into the server container when the
++// server's environment contains PTERO_KVM=1 (set by the Windows/QEMU egg). The
++// host group that owns /dev/kvm is added to the container user so it can open it.
++func applyKVM(hostConf *container.HostConfig, env []string) {
++	requested := false
++	for _, v := range env {
++		if v == "PTERO_KVM=1" || v == "PTERO_KVM=true" {
++			requested = true
++			break
++		}
++	}
++	if !requested {
++		return
++	}
++	fi, err := os.Stat("/dev/kvm")
++	if err != nil {
++		log.WithField("error", err).Warn("environment/docker: PTERO_KVM requested but /dev/kvm is not available on this node")
++		return
++	}
++	hostConf.Resources.Devices = append(hostConf.Resources.Devices, container.DeviceMapping{
++		PathOnHost:        "/dev/kvm",
++		PathInContainer:   "/dev/kvm",
++		CgroupPermissions: "rwm",
++	})
++	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
++		hostConf.GroupAdd = append(hostConf.GroupAdd, strconv.Itoa(int(st.Gid)))
++	}
++}
