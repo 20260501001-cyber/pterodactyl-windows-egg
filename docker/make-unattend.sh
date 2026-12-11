@@ -20,6 +20,7 @@ if [ -f "$OUT/.iso-info" ]; then
   ISO_LANG=$(sed -n 's/^ISO_LANG=//p' "$OUT/.iso-info")
   ISO_INDEX=$(sed -n 's/^ISO_INDEX=//p' "$OUT/.iso-info")
   ISO_KEY=$(sed -n 's/^ISO_KEY=//p' "$OUT/.iso-info")
+  ISO_VERSION=$(sed -n 's/^ISO_VERSION=//p' "$OUT/.iso-info")
   [ -n "$ISO_LANG" ] && UI_LANG="$ISO_LANG"
   [ -z "$WIN_IMAGE_INDEX" ] && WIN_IMAGE_INDEX="$ISO_INDEX"
   [ -z "$WIN_PRODUCT_KEY" ] && WIN_PRODUCT_KEY="$ISO_KEY"
@@ -56,7 +57,78 @@ ARCH='processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="
 RDP_FW='@FirewallAPI.dll,-28752'
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/unattend.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+
+# ---------- virtio drivers ----------
+# Windows Setup automatically loads (and installs) drivers found in a
+# "$WinPEDriver$" folder at the root of any attached disc.
+DISK_BUS=ahci
+if [ "${VIRTIO:-1}" = "1" ] && [ -f "$OUT/virtio-win.iso" ]; then
+  case "${ISO_VERSION:-}" in
+    win11*) FOLDERS="w11 w10";;            win10*) FOLDERS="w10";;
+    server2025*) FOLDERS="2k25 2k22";;     server2022*) FOLDERS="2k22 2k19";;
+    server2019*) FOLDERS="2k19 2k16";;     server2012r2*) FOLDERS="2k12R2";;
+    *) FOLDERS="${VIRTIO_OS:-w10}";;
+  esac
+  DRV="$WORK/\$WinPEDriver\$"
+  for f in $FOLDERS; do
+    chmod -R u+w "$DRV" 2>/dev/null || true; rm -rf "$DRV"; mkdir -p "$DRV"
+    for d in viostor vioscsi NetKVM; do
+      xorriso -osirrox on -indev "$OUT/virtio-win.iso" -extract "/$d/$f/amd64" "$DRV/$d" >/dev/null 2>&1 || true
+    done
+    if ls "$DRV"/viostor/*.inf >/dev/null 2>&1 && ls "$DRV"/NetKVM/*.inf >/dev/null 2>&1; then
+      DISK_BUS=virtio; echo "[unattend] virtio suruculeri eklendi ($f)."; break
+    fi
+  done
+  [ "$DISK_BUS" = virtio ] || { chmod -R u+w "$DRV" 2>/dev/null || true; rm -rf "$DRV"; echo "[unattend] Uygun virtio surucusu bulunamadi, standart disk/ag kullanilacak."; }
+fi
+echo "$DISK_BUS" > "$OUT/.disk-bus"
+
+# ---------- performance tweaks (important without KVM) ----------
+SPEC_CMDS=(
+  'reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f'
+  'reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f'
+  "powershell -NoProfile -Command \"Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'\""
+  'powercfg /hibernate off'
+)
+LOGON_CMDS=(
+  'powercfg /change standby-timeout-ac 0'
+  'powercfg /change monitor-timeout-ac 0'
+  'reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f'
+)
+if [ "${OPTIMIZE:-1}" = "1" ]; then
+  SPEC_CMDS+=(
+    'powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+    'sc config WSearch start= disabled'
+    'sc config SysMain start= disabled'
+    'sc config DiagTrack start= disabled'
+    'schtasks /Change /TN "\Microsoft\Windows\Defrag\ScheduledDefrag" /Disable'
+    'reg add HKLM\SOFTWARE\Microsoft\ServerManager /v DoNotOpenServerManagerAtLogon /t REG_DWORD /d 1 /f'
+    'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent" /v DisableWindowsConsumerFeatures /t REG_DWORD /d 1 /f'
+    'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search" /v AllowCortana /t REG_DWORD /d 0 /f'
+  )
+  LOGON_CMDS+=(
+    'reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects /v VisualFXSetting /t REG_DWORD /d 2 /f'
+    'reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize /v EnableTransparency /t REG_DWORD /d 0 /f'
+    'reg add "HKCU\Control Panel\Desktop" /v MenuShowDelay /t REG_SZ /d 0 /f'
+    'reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 0 /f'
+  )
+fi
+if [ "${DISABLE_DEFENDER:-0}" = "1" ]; then
+  SPEC_CMDS+=(
+    'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection" /v DisableRealtimeMonitoring /t REG_DWORD /d 1 /f'
+    'powershell -NoProfile -Command "Set-MpPreference -DisableRealtimeMonitoring $true"'
+  )
+  LOGON_CMDS+=('powershell -NoProfile -Command "Set-MpPreference -DisableRealtimeMonitoring $true"')
+fi
+SPEC_XML=""; i=1
+for c in "${SPEC_CMDS[@]}"; do
+  SPEC_XML+="        <RunSynchronousCommand wcm:action=\"add\"><Order>$i</Order><Path>$(xml_escape "$c")</Path></RunSynchronousCommand>"$'\n'; i=$((i+1))
+done
+LOGON_XML=""; i=1
+for c in "${LOGON_CMDS[@]}"; do
+  LOGON_XML+="        <SynchronousCommand wcm:action=\"add\"><Order>$i</Order><CommandLine>$(xml_escape "$c")</CommandLine></SynchronousCommand>"$'\n'; i=$((i+1))
+done
 
 cat > "$WORK/autounattend.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -119,11 +191,7 @@ cat > "$WORK/autounattend.xml" <<XML
     </component>
     <component name="Microsoft-Windows-Deployment" $ARCH>
       <RunSynchronous>
-        <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-        <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</Path></RunSynchronousCommand>
-        <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>powershell -NoProfile -Command "Enable-NetFirewallRule -Group '$RDP_FW'"</Path></RunSynchronousCommand>
-        <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>powercfg /hibernate off</Path></RunSynchronousCommand>
-      </RunSynchronous>
+$SPEC_XML      </RunSynchronous>
     </component>
   </settings>
   <settings pass="oobeSystem">
@@ -153,14 +221,11 @@ cat > "$WORK/autounattend.xml" <<XML
         </LocalAccounts>
       </UserAccounts>
       <FirstLogonCommands>
-        <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>powercfg /change standby-timeout-ac 0</CommandLine></SynchronousCommand>
-        <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>powercfg /change monitor-timeout-ac 0</CommandLine></SynchronousCommand>
-        <SynchronousCommand wcm:action="add"><Order>3</Order><CommandLine>reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>
-      </FirstLogonCommands>
+$LOGON_XML      </FirstLogonCommands>
     </component>
   </settings>
 </unattend>
 XML
 
-genisoimage -quiet -J -r -V UNATTEND -o "$OUT/unattend.iso" "$WORK/autounattend.xml"
+genisoimage -quiet -J -joliet-long -r -V UNATTEND -o "$OUT/unattend.iso" "$WORK"
 echo "[unattend] $OUT/unattend.iso olusturuldu (kurulum dili: $UI_LANG, surum no: ${WIN_IMAGE_INDEX:-sor})."

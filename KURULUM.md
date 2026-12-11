@@ -81,6 +81,8 @@ ISO, kurulum sırasında **Microsoft'un kendi sunucularından** indirilir. Elle 
 | `server2025-eval` | Windows Server 2025 (masaüstü deneyimi) | 180 gün deneme | ✘ |
 | `server2022-eval` | Windows Server 2022 (masaüstü deneyimi) | 180 gün deneme | ✘ |
 | `server2019-eval` | Windows Server 2019 (masaüstü deneyimi) | 180 gün deneme | ✘ |
+| `server2025-core` / `server2022-core` / `server2019-core` | Server Core: masaüstü yok, sadece komut satırı/`sconfig` | 180 gün deneme | ✘ |
+| `server2012r2-eval` | Windows Server 2012 R2 (masaüstü), eski ve hafif | 180 gün deneme | ✘ |
 | `custom` | `WIN_ISO_URL` linkindeki veya SFTP ile yüklediğiniz `windows.iso` | Size bağlı | – |
 
 Notlar:
@@ -111,6 +113,32 @@ Sunucuyu başlatın. Konsolda şuna benzer bir blok çıkar:
   Kurulum birkaç kez yeniden başlar; bu normal.
 - Kurulum bitince **Uzak Masaüstü Bağlantısı** (`mstsc`) ile `bore.pub:41234` adresine `WIN_USERNAME` / `WIN_PASSWORD` ile bağlanın.
 - Kurulum bitince `ATTACH_ISO` değerini `0` yapabilirsiniz (ISO'yu silip disk alanı da kazanabilirsiniz).
+
+## KVM yoksa (VPS'lerde sık görülür)
+
+`ls /dev/kvm` hata veriyor ve `egrep -c '(vmx|svm)' /proc/cpuinfo` sonucu `0` ise node'unuzda KVM yok. Egg yine çalışır
+ama işlemci tamamen yazılımla taklit edilir. Bu yüzden Windows, KVM'li bir sunucuya göre **birkaç kat ile onlarca kat arası daha yavaş** çalışır.
+Egg bu durumda otomatik olarak şunları yapar:
+
+- QEMU'yu çok çekirdekli yazılım modunda çalıştırır (`tcg,thread=multi`). Sunucuya ne kadar çekirdek verirseniz o kadar iyi.
+- Eski Windows'larda daha uyumlu bir CPU modeli seçer (`Westmere`). Windows 11 ve Server 2025 için `max` kullanır.
+- **virtio** disk ve ağ sürücülerini indirip kurulumda otomatik yükler. Standart disk/ağ taklidinden belirgin şekilde hızlıdır.
+- Windows'u hafifletir (`OPTIMIZE=1`): arama dizini, SysMain, telemetri, animasyonlar, saydamlık ve zamanlanmış
+  birleştirme kapanır, yüksek performans güç planı açılır.
+- QEMU'nun kendi belleği için RAM'den 768 MB pay bırakır.
+
+**Öneriler (en hafiften ağıra):**
+1. `server2022-core` / `server2019-core`: Masaüstü yok, en hızlısı. Sadece komut satırı ve PowerShell gerekiyorsa.
+2. `server2012r2-eval`: Masaüstü olan en hafif seçenek, KVM'siz kullanıma en uygunu.
+3. `win11-ltsc-eval`: Mağaza ve gereksiz uygulamalar olmayan Windows 11.
+4. `server2022-eval`: Normal masaüstü, Windows 10 kadar ağır.
+
+En az 4 çekirdek ve 4-6 GB RAM verin. İlk kurulum KVM'siz **1-3 saat** sürebilir. noVNC'den izleyin, sunucuyu kapatmayın.
+`DISABLE_DEFENDER=1` ciddi hız kazandırır ama RDP internete açıkken güvenlik riskidir.
+
+> ⚠️ **Windows Server 2012 R2'nin desteği Ekim 2023'te bitti.** Artık güvenlik güncellemesi almıyor. RDP'yi bore/ngrok ile
+> internete açıyorsanız **uzun ve güçlü bir şifre** kullanın, mümkünse `TUNNEL_TARGET=novnc` ile sadece noVNC açın
+> ve önemli veri tutmayın. 2012 R2 için uyumlu eski virtio sürücüleri (0.1.240) otomatik indirilir.
 
 ## Tünel seçenekleri
 

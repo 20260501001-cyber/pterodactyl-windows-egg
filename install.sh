@@ -11,6 +11,8 @@
 #   server2025-eval  Windows Server 2025, 180 day evaluation
 #   server2022-eval  Windows Server 2022, 180 day evaluation
 #   server2019-eval  Windows Server 2019, 180 day evaluation
+#   server20XX-core  Same Server ISO, installed without desktop (Server Core, lighter)
+#   server2012r2-eval Windows Server 2012 R2, 180 day evaluation (end of life, no security updates)
 #   custom           WIN_ISO_URL, or an ISO you upload yourself
 set -u
 
@@ -105,7 +107,7 @@ get_eval() {
   say "Microsoft Degerlendirme Merkezi linkleri kontrol ediliyor..."
   while read -r l; do
     target=$(curl -sS -o /dev/null -I -L --max-time 30 -A "$AGENT" -w '%{url_effective}' "$l" 2>/dev/null)
-    [[ "$target" =~ \.iso(\?|$) ]] || continue
+    [[ "${target,,}" =~ \.iso(\?|$) ]] || continue
     echo "$target" | grep -Eiq "$want" || continue
     echo "$target" | grep -iq "arm64\|a64fre" && continue
     cands+=("$target")
@@ -119,8 +121,8 @@ get_eval() {
     for t in "${cands[@]}"; do echo "$t" | grep -iq "en-us" && { ISO_URL="$t"; break; }; done
   fi
   [ -z "$ISO_URL" ] && ISO_URL="${cands[0]}"
-  ISO_LANG=$(echo "$ISO_URL" | grep -Eio 'x64fre_[a-z]{2}-[a-z]{2,4}' | head -1 | cut -d_ -f2)
-  if [ -n "$ISO_LANG" ]; then ISO_LANG="${ISO_LANG%%-*}-$(echo "${ISO_LANG#*-}" | tr 'a-z' 'A-Z')"; else ISO_LANG="en-US"; fi
+  ISO_LANG=$(echo "${ISO_URL%%\?*}" | grep -Eio '_[a-z]{2}-[a-z]{2}(_|\.iso)' | head -1 | tr -d '_' | sed 's/\.iso$//I')
+  if [ -n "$ISO_LANG" ]; then ISO_LANG="$(echo "${ISO_LANG%%-*}" | tr 'A-Z' 'a-z')-$(echo "${ISO_LANG#*-}" | tr 'a-z' 'A-Z')"; else ISO_LANG="en-US"; fi
   return 0
 }
 
@@ -137,6 +139,10 @@ resolve() {
     server2025-eval) ISO_INDEX=2; get_eval windows-server-2025 'SERVER' "$LANG_ID" ;;
     server2022-eval) ISO_INDEX=2; get_eval windows-server-2022 'SERVER' "$LANG_ID" ;;
     server2019-eval) ISO_INDEX=2; get_eval windows-server-2019 'SERVER' "$LANG_ID" ;;
+    server2025-core) ISO_INDEX=1; get_eval windows-server-2025 'SERVER' "$LANG_ID" ;;
+    server2022-core) ISO_INDEX=1; get_eval windows-server-2022 'SERVER' "$LANG_ID" ;;
+    server2019-core) ISO_INDEX=1; get_eval windows-server-2019 'SERVER' "$LANG_ID" ;;
+    server2012r2-eval) ISO_INDEX=2; get_eval windows-server-2012-r2 'SERVER' "$LANG_ID" ;;
     *) return 1 ;;
   esac
 }
@@ -185,9 +191,29 @@ else
   fi
 fi
 
+# ---------- virtio drivers (faster disk + network, important without KVM) ----------
+if [ "${VIRTIO:-1}" = "1" ]; then
+  IV=$(sed -n 's/^ISO_VERSION=//p' .iso-info 2>/dev/null)
+  if [ "$IV" = "server2012r2-eval" ] || [ "${VIRTIO_OS:-}" = "2k12R2" ]; then
+    VURL="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.240-1/virtio-win-0.1.240.iso"
+  else
+    VURL="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+  fi
+  if [ -f virtio-win.iso ] && [ "$(cat .virtio-source 2>/dev/null)" = "$VURL" ]; then
+    say "virtio-win.iso zaten var."
+  else
+    say "virtio suruculeri indiriliyor (hizli disk/ag icin)..."
+    if curl -fL --retry 5 --retry-delay 5 -o virtio-win.iso.part "$VURL"; then
+      mv -f virtio-win.iso.part virtio-win.iso; echo "$VURL" > .virtio-source
+    else
+      rm -f virtio-win.iso.part; say "virtio indirilemedi; standart (daha yavas) disk/ag kullanilacak."
+    fi
+  fi
+fi
+
 if [ "${WIPE_DISK_ON_REINSTALL:-0}" = "1" ]; then
   say "WIPE_DISK_ON_REINSTALL=1 -> eski Windows diski ve unattend.iso siliniyor."
-  rm -f "${DISK_FILE:-disk.qcow2}" unattend.iso
+  rm -f "${DISK_FILE:-disk.qcow2}" unattend.iso .disk-bus
 fi
 chown -R "$(stat -c %u:%g /mnt/server)" /mnt/server 2>/dev/null
 say "Tamamlandi. Sunucuyu baslatin; ilk acilista Windows otomatik kurulur."

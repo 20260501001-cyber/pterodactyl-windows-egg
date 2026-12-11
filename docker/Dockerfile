@@ -10,7 +10,7 @@ RUN apt-get update \
       qemu-system-x86 qemu-utils ovmf \
       novnc websockify python3 \
       curl wget ca-certificates gnupg jq socat iproute2 procps \
-      genisoimage tini tzdata \
+      genisoimage xorriso tini tzdata \
  # ngrok (official apt repo)
  && curl -fsSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc -o /etc/apt/trusted.gpg.d/ngrok.asc \
  && echo "deb https://ngrok-agent.s3.amazonaws.com bookworm main" > /etc/apt/sources.list.d/ngrok.list \

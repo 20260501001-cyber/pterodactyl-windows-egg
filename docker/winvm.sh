@@ -24,6 +24,8 @@ BORE_SECRET="${BORE_SECRET:-}"
 ATTACH_ISO="${ATTACH_ISO:-1}"
 SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-90}"
 EXTRA_QEMU_ARGS="${EXTRA_QEMU_ARGS:-}"
+VM_CPU_MODEL="${VM_CPU_MODEL:-auto}"
+ISO_VERSION=$(sed -n 's/^ISO_VERSION=//p' .iso-info 2>/dev/null)
 NOVNC_PORT="${SERVER_PORT:-6080}"
 
 MON_SOCK=/home/container/tmp/qemu-monitor.sock
@@ -46,11 +48,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+HAS_KVM=0
+[ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && HAS_KVM=1
 # ---------- checks ----------
 case "$VM_RAM" in ''|*[!0-9]*) VM_RAM=0;; esac
 if [ "$VM_RAM" -eq 0 ]; then
   if [ "${SERVER_MEMORY:-0}" -gt 0 ] 2>/dev/null; then
-    VM_RAM=$(( SERVER_MEMORY - 512 ))
+    # leave room for QEMU itself (+ the TCG translation cache without KVM)
+    if [ $HAS_KVM = 1 ]; then VM_RAM=$(( SERVER_MEMORY - 512 )); else VM_RAM=$(( SERVER_MEMORY - 768 )); fi
   else
     VM_RAM=4096
   fi
@@ -81,15 +86,26 @@ else
   fi
 fi
 
-# ---------- acceleration ----------
-if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-  ACCEL=(-accel kvm -cpu "host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time")
+# ---------- acceleration / CPU model ----------
+if [ $HAS_KVM = 1 ]; then
+  [ "$VM_CPU_MODEL" = "auto" ] && VM_CPU_MODEL="host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time"
+  ACCEL=(-accel kvm -cpu "$VM_CPU_MODEL")
   log "${C_G}KVM aktif${C_0} - donanim hizlandirma kullaniliyor."
 else
-  ACCEL=(-accel "tcg,thread=multi,tb-size=512" -cpu max)
-  warn "/dev/kvm yok -> yazilimsal emulasyon (TCG). Windows COK yavas calisir (kurulum saatler surebilir)."
-  warn "Hiz icin rehberdeki 'KVM' bolumune bakin (Wings yamasi + PTERO_KVM=1)."
+  if [ "$VM_CPU_MODEL" = "auto" ]; then
+    case "$ISO_VERSION" in
+      win11*|server2025*) VM_CPU_MODEL="max" ;;   # needs SSE4.2/POPCNT and newer CPUID
+      *) VM_CPU_MODEL="Westmere" ;;               # simple, widely compatible model for older Windows
+    esac
+  fi
+  ACCEL=(-accel "tcg,thread=multi,tb-size=256" -cpu "$VM_CPU_MODEL")
+  warn "/dev/kvm yok -> yazilimsal emulasyon (TCG, cok cekirdekli). Windows yavas calisir; ilk kurulum uzun surebilir."
+  warn "Hafif surum onerisi: server2022-core / server2012r2-eval / win11-ltsc-eval. Hiz icin KVM'li bir node en iyisidir."
 fi
+
+DISK_BUS=$(cat .disk-bus 2>/dev/null || echo ahci)
+[ "${VIRTIO:-1}" = "1" ] || DISK_BUS=ahci
+log "Disk/ag: ${DISK_BUS} | CPU modeli: ${VM_CPU_MODEL%%,*}"
 
 # ---------- QEMU ----------
 RDP_LOCAL_PORT=13389
@@ -100,8 +116,14 @@ else
   HOSTFWD="hostfwd=tcp:127.0.0.1:${RDP_LOCAL_PORT}-:3389"
 fi
 
-DRIVES=(-drive "file=${DISK_FILE},if=none,id=hd0,format=qcow2,cache=writeback,discard=unmap"
-        -device "ide-hd,drive=hd0,bus=ide.0,bootindex=1")
+DRIVES=(-drive "file=${DISK_FILE},if=none,id=hd0,format=qcow2,cache=writeback,aio=threads,discard=unmap")
+if [ "$DISK_BUS" = virtio ]; then
+  DRIVES+=(-device "virtio-blk-pci,drive=hd0,bootindex=1")
+  NIC=(-device "virtio-net-pci,netdev=n0")
+else
+  DRIVES+=(-device "ide-hd,drive=hd0,bus=ide.0,bootindex=1")
+  NIC=(-device "e1000,netdev=n0")
+fi
 if [ "$ATTACH_ISO" = "1" ] && [ -f "$WIN_ISO" ]; then
   DRIVES+=(-drive "file=${WIN_ISO},if=none,id=cd0,media=cdrom,readonly=on" -device "ide-cd,drive=cd0,bus=ide.1,bootindex=2")
 elif [ "$ATTACH_ISO" = "1" ]; then
@@ -110,15 +132,18 @@ fi
 if [ "$ATTACH_ISO" = "1" ] && [ -f unattend.iso ]; then
   DRIVES+=(-drive "file=unattend.iso,if=none,id=cd1,media=cdrom,readonly=on" -device "ide-cd,drive=cd1,bus=ide.2")
 fi
+if [ "$ATTACH_ISO" = "1" ] && [ -f virtio-win.iso ]; then
+  DRIVES+=(-drive "file=virtio-win.iso,if=none,id=cd2,media=cdrom,readonly=on" -device "ide-cd,drive=cd2,bus=ide.3")
+fi
 
 rm -f "$MON_SOCK"
 # shellcheck disable=SC2086
 qemu-system-x86_64 \
   -name windows -machine q35,hpet=off "${ACCEL[@]}" \
   -smp "$VM_CPUS" -m "$VM_RAM" \
-  -rtc base=localtime,clock=host \
+  -rtc base=localtime,clock=host,driftfix=slew \
   "${DRIVES[@]}" \
-  -netdev "user,id=n0,${HOSTFWD}" -device e1000,netdev=n0 \
+  -netdev "user,id=n0,${HOSTFWD}" "${NIC[@]}" \
   -device qemu-xhci -device usb-tablet \
   -vga std -display none -vnc 127.0.0.1:0,password=on \
   -monitor "unix:${MON_SOCK},server,nowait" \
