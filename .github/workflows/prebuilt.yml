@@ -87,18 +87,18 @@ jobs:
             -drive file=windows.iso,if=none,id=cd0,media=cdrom,readonly=on -device ide-cd,drive=cd0,bus=ide.1,bootindex=2 \
             -drive file=unattend.iso,if=none,id=cd1,media=cdrom,readonly=on -device ide-cd,drive=cd1,bus=ide.2 \
             -netdev user,id=n0 "${NIC[@]}" -device qemu-xhci -device usb-tablet \
-            -vga std -display none -vnc 127.0.0.1:0 -monitor unix:/tmp/mon.sock,server,nowait -boot menu=off &
+            -vga std -display none -vnc 127.0.0.1:0 -monitor unix:/tmp/mon.sock,server,nowait -boot menu=off >/tmp/qemu.log 2>&1 &
           QPID=$!
           # Windows powers itself off when setup + first logon are finished.
           for i in $(seq 1 540); do
             kill -0 $QPID 2>/dev/null || break
-            if [ $((i % 18)) -eq 0 ]; then
+            if [ $((i % 6)) -eq 0 ]; then
               M=$((i/6)); mkdir -p /tmp/shot
               echo "still installing... ${M} min, disk $(du -h disk.qcow2 | cut -f1)"
               echo "screendump /tmp/shot/screen-$(printf %03d $M).ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1 || true
               cp -f /tmp/shot/screen-$(printf %03d $M).ppm /tmp/screen.ppm 2>/dev/null || true
               # Setup never touched the disk -> something is waiting on screen; stop early.
-              if [ $M -ge 24 ] && [ "$(stat -c %s disk.qcow2)" -lt 20000000 ]; then
+              if [ $M -ge 24 ] && [ $((M % 3)) -eq 0 ] && [ "$(stat -c %s disk.qcow2)" -lt 20000000 ]; then
                 echo "::error::Setup has not written to the disk after ${M} min (see screenshots artifact)"; kill $QPID; exit 1
               fi
             fi
@@ -108,7 +108,27 @@ jobs:
             echo "screendump /tmp/screen.ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1; sleep 2
             echo "::error::Windows setup did not finish in time"; kill $QPID; exit 1
           fi
-          echo "Windows installed."
+          wait $QPID; echo "qemu exit code: $?"; cat /tmp/qemu.log
+          echo "Windows installed (VM powered off)."
+
+      - name: Verify the installed disk boots
+        run: |
+          cd "$W"
+          BUS=$(cat .disk-bus)
+          if [ "$BUS" = virtio ]; then DISK=(-device virtio-blk-pci,drive=hd0,bootindex=1); NIC=(-device virtio-net-pci,netdev=n0)
+          else DISK=(-device ide-hd,drive=hd0,bus=ide.0,bootindex=1); NIC=(-device e1000,netdev=n0); fi
+          cp disk.qcow2 /mnt/verify.qcow2
+          qemu-system-x86_64 -machine q35,hpet=off -accel kvm -cpu host -smp 4 -m 4096 -rtc base=localtime \
+            -drive file=/mnt/verify.qcow2,if=none,id=hd0,format=qcow2,cache=unsafe "${DISK[@]}" \
+            -netdev user,id=n0 "${NIC[@]}" -device qemu-xhci -device usb-tablet \
+            -vga std -display none -monitor unix:/tmp/mon2.sock,server,nowait &
+          VP=$!
+          sleep 150
+          mkdir -p /tmp/shot
+          echo "screendump /tmp/shot/verify-boot.ppm" | socat - UNIX-CONNECT:/tmp/mon2.sock; sleep 2
+          pnmtopng /tmp/shot/verify-boot.ppm > /tmp/shot/verify-boot.png && rm -f /tmp/shot/verify-boot.ppm
+          echo quit | socat - UNIX-CONNECT:/tmp/mon2.sock || kill $VP
+          rm -f /mnt/verify.qcow2
 
       - name: Convert screenshots
         if: always()
@@ -121,8 +141,10 @@ jobs:
         with:
           name: screenshots-${{ inputs.version }}
           path: /tmp/shot/*.png
+          if-no-files-found: ignore
       - name: Save screenshots to build-screenshots branch
         if: always()
+        continue-on-error: true
         run: |
           ls /tmp/shot/*.png >/dev/null 2>&1 || exit 0
           D=$(mktemp -d); cd "$D"
@@ -131,7 +153,6 @@ jobs:
           git add -A
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -q -m "screenshots ${{ inputs.version }} run ${{ github.run_id }}"
           git push -f -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build-screenshots
-          if-no-files-found: ignore
 
       - name: Compress disk
         run: |
