@@ -24,6 +24,11 @@ on:
       language:
         description: Windows language (evaluation ISOs are mostly en-US)
         default: en-US
+      virtio:
+        description: Use virtio disk/network drivers (faster); 0 = standard SATA/e1000
+        type: choice
+        default: "1"
+        options: ["1", "0"]
 
 permissions:
   contents: write   # only used to save debug screenshots to the "build-screenshots" branch
@@ -58,7 +63,7 @@ jobs:
       - name: Download Windows ISO and virtio drivers from Microsoft / Fedora
         run: |
           sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
-          sudo env WIN_VERSION="$VERSION" WIN_LOCALE="${{ inputs.language }}" ISO_FALLBACK=0 VIRTIO=1 bash install.sh
+          sudo env WIN_VERSION="$VERSION" WIN_LOCALE="${{ inputs.language }}" ISO_FALLBACK=0 VIRTIO=${{ inputs.virtio }} bash install.sh
           sudo chown -R "$(id -u):$(id -g)" "$W"
           ls -lh "$W"
 
@@ -68,7 +73,7 @@ jobs:
           PASS="Pb$(openssl rand -hex 12)!9"
           echo "::add-mask::$PASS"
           qemu-img create -f qcow2 disk.qcow2 40G
-          WIN_USERNAME=ptero-build WIN_PASSWORD="$PASS" WIN_LOCALE="${{ inputs.language }}" BUILD_MODE=1 OPTIMIZE=1 VIRTIO=1 \
+          WIN_USERNAME=ptero-build WIN_PASSWORD="$PASS" WIN_LOCALE="${{ inputs.language }}" BUILD_MODE=1 OPTIMIZE=1 VIRTIO=${{ inputs.virtio }} \
             FIRSTBOOT_PS1="$GITHUB_WORKSPACE/docker/firstboot.ps1" TMPDIR=/tmp \
             bash "$GITHUB_WORKSPACE/docker/make-unattend.sh" "$W"
           BUS=$(cat .disk-bus)

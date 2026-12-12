@@ -83,6 +83,15 @@ if [ "${VIRTIO:-1}" = "1" ] && [ -f "$OUT/virtio-win.iso" ]; then
   [ "$DISK_BUS" = virtio ] || { chmod -R u+w "$DRV" 2>/dev/null || true; rm -rf "$DRV"; echo "[unattend] Uygun virtio surucusu bulunamadi, standart disk/ag kullanilacak."; }
 fi
 echo "$DISK_BUS" > "$OUT/.disk-bus"
+# Also point Setup explicitly at the driver folder on whichever drive letter the CD gets.
+DRIVERPATHS_XML=""
+if [ "$DISK_BUS" = virtio ]; then
+  k=1
+  for d in D E F G H I J; do
+    DRIVERPATHS_XML+="<PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"$k\"><Path>${d}:\\\$WinPEDriver\$</Path></PathAndCredentials>"; k=$((k+1))
+  done
+  DRIVERPATHS_XML="<component name=\"Microsoft-Windows-PnpCustomizationsWinPE\" $ARCH><DriverPaths>${DRIVERPATHS_XML}</DriverPaths></component>"
+fi
 
 # ---------- performance tweaks (important without KVM) ----------
 SPEC_CMDS=(
@@ -154,6 +163,7 @@ cat > "$WORK/autounattend.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
   <settings pass="windowsPE">
+    $DRIVERPATHS_XML
     <component name="Microsoft-Windows-International-Core-WinPE" $ARCH>
       <SetupUILanguage><UILanguage>$UL</UILanguage></SetupUILanguage>
       <InputLocale>$K</InputLocale>
