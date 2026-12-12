@@ -20,11 +20,11 @@ set -u
 need() { command -v "$1" >/dev/null 2>&1; }
 if ! need curl || ! need jq || ! need unzip; then
   if need apt-get; then
-    (apt-get update -qq && apt-get install -y -qq curl ca-certificates jq unzip) >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+    (apt-get update -qq && apt-get install -y -qq curl ca-certificates jq unzip) >/tmp/pkg.log 2>&1 || true
   elif need apk; then
-    apk add --no-cache curl ca-certificates jq unzip >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+    apk add --no-cache curl ca-certificates jq unzip >/tmp/pkg.log 2>&1 || true
   elif need dnf; then
-    dnf install -y -q curl jq unzip >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+    dnf install -y -q curl jq unzip >/tmp/pkg.log 2>&1 || true
   fi
 fi
 if ! need jq && need curl; then   # last resort: official static jq binary
@@ -184,9 +184,27 @@ get_prebuilt() {
   if [ -z "$url" ]; then
     fail "'${name}' hazir imaji bulunamadi veya suresi dolmus. GitHub'da Actions > 'Build prebuilt Windows image' is akisini ${VERSION} icin calistirin."; return 1
   fi
-  say "Hazir Windows imaji indiriliyor ($name, $(echo "$art" | jq -r '[.artifacts[] | select(.expired==false)][0].size_in_bytes / 1048576 | floor') MB)..."
+  SIZE_MB=$(echo "$art" | jq -r '[.artifacts[] | select(.expired==false)][0].size_in_bytes / 1048576 | floor')
+  say "Hazir Windows imaji indiriliyor ($name, ${SIZE_MB} MB)..."
   rm -f prebuilt.zip
-  curl -fL --retry 5 --retry-delay 5 "${api[@]}" -o prebuilt.zip "$url" || { fail "Indirme basarisiz."; rm -f prebuilt.zip; return 1; }
+  # GitHub answers with a short-lived signed storage URL: resolve it, download without the token,
+  # resume with a fresh URL if the connection drops or stalls.
+  local ok=0 n blob
+  for n in 1 2 3 4 5 6; do
+    blob=$(curl -sS -o /dev/null -w '%{redirect_url}' "${api[@]}" "$url")
+    if [ -z "$blob" ]; then fail "Indirme linki alinamadi (token yetkisi: Actions Read-only olmali)."; sleep 5; continue; fi
+    curl -sSfL -C - --connect-timeout 30 --speed-limit 102400 --speed-time 120 -o prebuilt.zip "$blob" &
+    local cp=$! rc
+    while kill -0 $cp 2>/dev/null; do
+      sleep 15
+      say "  indirildi: $(( $(stat -c %s prebuilt.zip 2>/dev/null || echo 0) / 1048576 )) / ${SIZE_MB} MB"
+    done
+    wait $cp; rc=$?
+    if [ $rc = 0 ]; then ok=1; break; fi
+    say "Indirme kesildi, kaldigi yerden devam ediliyor (deneme $n/6)..."; sleep 5
+  done
+  [ $ok = 1 ] || { fail "Indirme basarisiz."; rm -f prebuilt.zip; return 1; }
+  say "Indirme tamam ($(( $(stat -c %s prebuilt.zip) / 1048576 )) MB), arsiv aciliyor..."
   rm -f "$disk" unattend.iso .install-phase
   unzip_to prebuilt.zip prebuilt.tmp && rm -f prebuilt.zip || { fail "Arsiv acilamadi (disk alani yetmiyor olabilir)."; rm -rf prebuilt.zip prebuilt.tmp; return 1; }
   mv -f prebuilt.tmp/disk.qcow2 "$disk"
