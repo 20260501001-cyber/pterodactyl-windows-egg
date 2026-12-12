@@ -70,6 +70,11 @@ if [ -z "$VNC_PASSWORD" ]; then
   exit 1
 fi
 
+if [ "${INSTALL_MODE:-iso}" = "prebuilt" ] && [ ! -f .prebuilt ]; then
+  err "INSTALL_MODE=prebuilt ama hazir imaj kurulmamis. Kurulum (Reinstall) cikisindaki hataya bakin;"
+  err "PREBUILT_TOKEN ve WIN_VERSION'i kontrol edip WIPE_DISK_ON_REINSTALL=1 ile tekrar Reinstall yapin."
+  exit 1
+fi
 if [ ! -f "$DISK_FILE" ]; then
   log "Disk bulunamadi, ${VM_DISK_SIZE}G olusturuluyor: $DISK_FILE"
   qemu-img create -f qcow2 "$DISK_FILE" "${VM_DISK_SIZE}G" >/dev/null || { err "Disk olusturulamadi."; exit 1; }

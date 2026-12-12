@@ -16,8 +16,29 @@
 #   custom           WIN_ISO_URL, or an ISO you upload yourself
 set -u
 
-apt-get update -qq >/dev/null 2>&1
-apt-get install -y -qq curl ca-certificates jq unzip >/dev/null 2>&1
+# ---------- tools: curl, jq, unzip (works on Debian/Ubuntu/Alpine installer images) ----------
+need() { command -v "$1" >/dev/null 2>&1; }
+if ! need curl || ! need jq || ! need unzip; then
+  if need apt-get; then
+    (apt-get update -qq && apt-get install -y -qq curl ca-certificates jq unzip) >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+  elif need apk; then
+    apk add --no-cache curl ca-certificates jq unzip >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+  elif need dnf; then
+    dnf install -y -q curl jq unzip >/tmp/pkg.log 2>&1 || tail -n 5 /tmp/pkg.log
+  fi
+fi
+if ! need jq && need curl; then   # last resort: official static jq binary
+  mkdir -p /tmp/bin && curl -fsSL -o /tmp/bin/jq https://github.com/jqlang/jq/releases/latest/download/jq-linux-amd64 \
+    && chmod +x /tmp/bin/jq && export PATH="/tmp/bin:$PATH"
+fi
+need curl || { echo "[install] HATA: curl yok ve kurulamadi."; exit 1; }
+need jq   || { echo "[install] HATA: jq yok ve kurulamadi."; exit 1; }
+unzip_to() { # unzip_to <zip> <dir>
+  if need unzip; then unzip -o -q "$1" -d "$2"
+  elif need python3; then python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+  elif need busybox; then mkdir -p "$2" && busybox unzip -o -q "$1" -d "$2"
+  else echo "[install] HATA: unzip yok."; return 1; fi
+}
 
 mkdir -p /mnt/server && cd /mnt/server || exit 1
 mkdir -p logs tmp
@@ -167,7 +188,7 @@ get_prebuilt() {
   rm -f prebuilt.zip
   curl -fL --retry 5 --retry-delay 5 "${api[@]}" -o prebuilt.zip "$url" || { fail "Indirme basarisiz."; rm -f prebuilt.zip; return 1; }
   rm -f "$disk" unattend.iso .install-phase
-  unzip -o -q prebuilt.zip -d prebuilt.tmp && rm -f prebuilt.zip || { fail "Arsiv acilamadi (disk alani yetmiyor olabilir)."; rm -rf prebuilt.zip prebuilt.tmp; return 1; }
+  unzip_to prebuilt.zip prebuilt.tmp && rm -f prebuilt.zip || { fail "Arsiv acilamadi (disk alani yetmiyor olabilir)."; rm -rf prebuilt.zip prebuilt.tmp; return 1; }
   mv -f prebuilt.tmp/disk.qcow2 "$disk"
   cp -f prebuilt.tmp/iso-info .iso-info 2>/dev/null
   if [ -f prebuilt.tmp/disk-bus ]; then cp -f prebuilt.tmp/disk-bus .disk-bus; else echo ahci > .disk-bus; fi
