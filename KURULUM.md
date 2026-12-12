@@ -126,6 +126,7 @@ sunucularında** (dakikalar içinde) kurulur, hazır disk olarak saklanır ve eg
    > *Repository access: Only select repositories* > `pterodactyl-windows-egg` > *Permissions* > **Actions: Read-only** > Generate.
 3. **Panelde (admin):** sunucunun Startup ayarlarında `INSTALL_MODE=prebuilt`, `WIN_VERSION=server2012r2-eval`
    (derlettiğiniz sürüm) ve `PREBUILT_TOKEN=<token>` yapın. Ardından `WIPE_DISK_ON_REINSTALL=1` yapıp **Reinstall** deyin.
+   Sunucunun disk limiti en az **60 GB** olsun (indirilen ~4,5 GB'lık arşiv açılırken geçici olarak iki kat yer kaplar).
 4. Sunucuyu başlatın. Windows doğrudan açılır. İlk açılışta `WIN_USERNAME` / `WIN_PASSWORD` Windows içinde otomatik
    ayarlanır (1-2 dakika sürebilir). Şifre imajın içine gömülmez; her sunucu kendi şifresini kullanır.
    Paneldeki şifreyi daha sonra değiştirip sunucuyu yeniden başlatırsanız Windows şifresi de güncellenir.
