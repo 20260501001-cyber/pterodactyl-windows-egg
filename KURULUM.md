@@ -144,7 +144,8 @@ Egg bu durumda otomatik olarak şunları yapar:
 
 - QEMU'yu çok çekirdekli yazılım modunda çalıştırır (`tcg,thread=multi`). Sunucuya ne kadar çekirdek verirseniz o kadar iyi.
 - Eski Windows'larda daha uyumlu bir CPU modeli seçer (`Westmere`). Windows 11 ve Server 2025 için `max` kullanır.
-- **virtio** disk ve ağ sürücülerini indirip kurulumda otomatik yükler. Standart disk/ağ taklidinden belirgin şekilde hızlıdır.
+- Standart SATA disk ve e1000 ağ kartı kullanır. `VIRTIO=1` ile virtio sürücüleri denenebilir ama testlerde Windows
+  kurulumu virtio diskini göremedi; bu yüzden varsayılan olarak kapalı.
 - Windows'u hafifletir (`OPTIMIZE=1`): arama dizini, SysMain, telemetri, animasyonlar, saydamlık ve zamanlanmış
   birleştirme kapanır, yüksek performans güç planı açılır.
 - QEMU'ya 1 GB çeviri önbelleği verir (`TCG_TB_SIZE`) ve bunu RAM hesabından otomatik düşer.
@@ -162,7 +163,7 @@ En az 4 çekirdek ve 4-6 GB RAM verin. İlk kurulum KVM'siz **1-3 saat** sürebi
 
 > ⚠️ **Windows Server 2012 R2'nin desteği Ekim 2023'te bitti.** Artık güvenlik güncellemesi almıyor. RDP'yi bore/ngrok ile
 > internete açıyorsanız **uzun ve güçlü bir şifre** kullanın, mümkünse `TUNNEL_TARGET=novnc` ile sadece noVNC açın
-> ve önemli veri tutmayın. 2012 R2 için uyumlu eski virtio sürücüleri (0.1.240) otomatik indirilir.
+> ve önemli veri tutmayın. 
 
 ## Tünel seçenekleri
 

@@ -170,8 +170,8 @@ get_prebuilt() {
   unzip -o -q prebuilt.zip -d prebuilt.tmp && rm -f prebuilt.zip || { fail "Arsiv acilamadi (disk alani yetmiyor olabilir)."; rm -rf prebuilt.zip prebuilt.tmp; return 1; }
   mv -f prebuilt.tmp/disk.qcow2 "$disk"
   cp -f prebuilt.tmp/iso-info .iso-info 2>/dev/null
+  if [ -f prebuilt.tmp/disk-bus ]; then cp -f prebuilt.tmp/disk-bus .disk-bus; else echo ahci > .disk-bus; fi
   rm -rf prebuilt.tmp
-  echo virtio > .disk-bus
   touch .prebuilt .installed
   say "Hazir imaj kuruldu. Ilk acilista kullanici adi/sifre paneldeki degiskenlerden ayarlanir."
 }
@@ -228,7 +228,7 @@ else
 fi
 
 # ---------- virtio drivers (faster disk + network, important without KVM) ----------
-if [ "${VIRTIO:-1}" = "1" ]; then
+if [ "${VIRTIO:-0}" = "1" ]; then
   IV=$(sed -n 's/^ISO_VERSION=//p' .iso-info 2>/dev/null)
   if [ "$IV" = "server2012r2-eval" ] || [ "${VIRTIO_OS:-}" = "2k12R2" ]; then
     VURL="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.240-1/virtio-win-0.1.240.iso"

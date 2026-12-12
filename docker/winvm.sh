@@ -111,7 +111,7 @@ else
 fi
 
 DISK_BUS=$(cat .disk-bus 2>/dev/null || echo ahci)
-[ "${VIRTIO:-1}" = "1" ] || DISK_BUS=ahci
+[ "${VIRTIO:-0}" = "1" ] || DISK_BUS=ahci
 log "Disk/ag: ${DISK_BUS} | CPU modeli: ${VM_CPU_MODEL%%,*}"
 
 # ---------- QEMU ----------

@@ -63,7 +63,7 @@ trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 # Windows Setup automatically loads (and installs) drivers found in a
 # "$WinPEDriver$" folder at the root of any attached disc.
 DISK_BUS=ahci
-if [ "${VIRTIO:-1}" = "1" ] && [ -f "$OUT/virtio-win.iso" ]; then
+if [ "${VIRTIO:-0}" = "1" ] && [ -f "$OUT/virtio-win.iso" ]; then
   case "${ISO_VERSION:-}" in
     win11*) FOLDERS="w11 w10";;            win10*) FOLDERS="w10";;
     server2025*) FOLDERS="2k25 2k22";;     server2022*) FOLDERS="2k22 2k19";;

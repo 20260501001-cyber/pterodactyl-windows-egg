@@ -25,10 +25,10 @@ on:
         description: Windows language (evaluation ISOs are mostly en-US)
         default: en-US
       virtio:
-        description: Use virtio disk/network drivers (faster); 0 = standard SATA/e1000
+        description: 1 = virtio disk/network (experimental, Setup did not see the disk in tests); 0 = standard SATA/e1000
         type: choice
-        default: "1"
-        options: ["1", "0"]
+        default: "0"
+        options: ["0", "1"]
 
 permissions:
   contents: write   # only used to save debug screenshots to the "build-screenshots" branch
@@ -162,6 +162,7 @@ jobs:
           mkdir -p /mnt/out
           qemu-img convert -p -c -O qcow2 "$W/disk.qcow2" /mnt/out/disk.qcow2
           cp "$W/.iso-info" /mnt/out/iso-info
+          cp "$W/.disk-bus" /mnt/out/disk-bus
           ls -lh /mnt/out
 
       - uses: actions/upload-artifact@v4
