@@ -119,9 +119,9 @@ jobs:
           BUS=$(cat .disk-bus)
           if [ "$BUS" = virtio ]; then DISK=(-device virtio-blk-pci,drive=hd0,bootindex=1); NIC=(-device virtio-net-pci,netdev=n0)
           else DISK=(-device ide-hd,drive=hd0,bus=ide.0,bootindex=1); NIC=(-device e1000,netdev=n0); fi
-          qemu-img create -q -f qcow2 -F qcow2 -b "$W/disk.qcow2" /mnt/verify.qcow2
+          qemu-img create -q -f qcow2 -F qcow2 -b "$W/disk.qcow2" $W/verify.qcow2
           qemu-system-x86_64 -machine q35,hpet=off -accel kvm -cpu host -smp 4 -m 4096 -rtc base=localtime \
-            -drive file=/mnt/verify.qcow2,if=none,id=hd0,format=qcow2,cache=unsafe "${DISK[@]}" \
+            -drive file=$W/verify.qcow2,if=none,id=hd0,format=qcow2,cache=unsafe "${DISK[@]}" \
             -netdev user,id=n0 "${NIC[@]}" -device qemu-xhci -device usb-tablet \
             -vga std -display none -monitor unix:/tmp/mon2.sock,server,nowait >/tmp/qemu-verify.log 2>&1 &
           VP=$!
@@ -130,7 +130,7 @@ jobs:
           mkdir -p /tmp/shot
           echo "screendump /tmp/shot/verify-boot.ppm" | socat - UNIX-CONNECT:/tmp/mon2.sock; sleep 3
           echo quit | socat - UNIX-CONNECT:/tmp/mon2.sock; sleep 2; kill $VP 2>/dev/null
-          rm -f /mnt/verify.qcow2
+          rm -f $W/verify.qcow2
           ls -l /tmp/shot
 
       - name: Convert screenshots
@@ -159,15 +159,15 @@ jobs:
 
       - name: Compress disk
         run: |
-          mkdir -p /mnt/out
-          qemu-img convert -p -c -O qcow2 "$W/disk.qcow2" /mnt/out/disk.qcow2
-          cp "$W/.iso-info" /mnt/out/iso-info
-          cp "$W/.disk-bus" /mnt/out/disk-bus
-          ls -lh /mnt/out
+          mkdir -p $W/out
+          qemu-img convert -p -c -O qcow2 "$W/disk.qcow2" $W/out/disk.qcow2
+          cp "$W/.iso-info" $W/out/iso-info
+          cp "$W/.disk-bus" $W/out/disk-bus
+          ls -lh $W/out
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ inputs.version }}
-          path: /mnt/out/
+          path: $W/out/
           compression-level: 0
           retention-days: 90
