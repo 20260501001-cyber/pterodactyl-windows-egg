@@ -25,6 +25,8 @@ ATTACH_ISO="${ATTACH_ISO:-1}"
 SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-90}"
 EXTRA_QEMU_ARGS="${EXTRA_QEMU_ARGS:-}"
 VM_CPU_MODEL="${VM_CPU_MODEL:-auto}"
+TCG_TB_SIZE="${TCG_TB_SIZE:-1024}"
+case "$TCG_TB_SIZE" in ''|*[!0-9]*) TCG_TB_SIZE=1024;; esac
 ISO_VERSION=$(sed -n 's/^ISO_VERSION=//p' .iso-info 2>/dev/null)
 NOVNC_PORT="${SERVER_PORT:-6080}"
 
@@ -55,7 +57,7 @@ case "$VM_RAM" in ''|*[!0-9]*) VM_RAM=0;; esac
 if [ "$VM_RAM" -eq 0 ]; then
   if [ "${SERVER_MEMORY:-0}" -gt 0 ] 2>/dev/null; then
     # leave room for QEMU itself (+ the TCG translation cache without KVM)
-    if [ $HAS_KVM = 1 ]; then VM_RAM=$(( SERVER_MEMORY - 512 )); else VM_RAM=$(( SERVER_MEMORY - 768 )); fi
+    if [ $HAS_KVM = 1 ]; then VM_RAM=$(( SERVER_MEMORY - 512 )); else VM_RAM=$(( SERVER_MEMORY - 512 - TCG_TB_SIZE )); fi
   else
     VM_RAM=4096
   fi
@@ -71,9 +73,14 @@ fi
 if [ ! -f "$DISK_FILE" ]; then
   log "Disk bulunamadi, ${VM_DISK_SIZE}G olusturuluyor: $DISK_FILE"
   qemu-img create -f qcow2 "$DISK_FILE" "${VM_DISK_SIZE}G" >/dev/null || { err "Disk olusturulamadi."; exit 1; }
+  rm -f .installed
   if [ "${UNATTENDED:-1}" = "1" ]; then
     log "Otomatik kurulum dosyasi (unattend.iso) hazirlaniyor..."
-    make-unattend /home/container || warn "unattend.iso olusturulamadi; kurulum noVNC uzerinden elle yapilmali."
+    if AUTO_SHUTDOWN=1 make-unattend /home/container; then
+      touch .install-phase
+    else
+      warn "unattend.iso olusturulamadi; kurulum noVNC uzerinden elle yapilmali."
+    fi
   else
     rm -f unattend.iso
   fi
@@ -98,7 +105,7 @@ else
       *) VM_CPU_MODEL="Westmere" ;;               # simple, widely compatible model for older Windows
     esac
   fi
-  ACCEL=(-accel "tcg,thread=multi,tb-size=256" -cpu "$VM_CPU_MODEL")
+  ACCEL=(-accel "tcg,thread=multi,tb-size=${TCG_TB_SIZE}" -cpu "$VM_CPU_MODEL")
   warn "/dev/kvm yok -> yazilimsal emulasyon (TCG, cok cekirdekli). Windows yavas calisir; ilk kurulum uzun surebilir."
   warn "Hafif surum onerisi: server2022-core / server2012r2-eval / win11-ltsc-eval. Hiz icin KVM'li bir node en iyisidir."
 fi
@@ -116,47 +123,73 @@ else
   HOSTFWD="hostfwd=tcp:127.0.0.1:${RDP_LOCAL_PORT}-:3389"
 fi
 
-DRIVES=(-drive "file=${DISK_FILE},if=none,id=hd0,format=qcow2,cache=writeback,aio=threads,discard=unmap")
-if [ "$DISK_BUS" = virtio ]; then
-  DRIVES+=(-device "virtio-blk-pci,drive=hd0,bootindex=1")
-  NIC=(-device "virtio-net-pci,netdev=n0")
-else
-  DRIVES+=(-device "ide-hd,drive=hd0,bus=ide.0,bootindex=1")
-  NIC=(-device "e1000,netdev=n0")
-fi
-if [ "$ATTACH_ISO" = "1" ] && [ -f "$WIN_ISO" ]; then
-  DRIVES+=(-drive "file=${WIN_ISO},if=none,id=cd0,media=cdrom,readonly=on" -device "ide-cd,drive=cd0,bus=ide.1,bootindex=2")
-elif [ "$ATTACH_ISO" = "1" ]; then
-  warn "ISO bulunamadi: $WIN_ISO (Windows zaten kuruluysa sorun yok)."
-fi
-if [ "$ATTACH_ISO" = "1" ] && [ -f unattend.iso ]; then
-  DRIVES+=(-drive "file=unattend.iso,if=none,id=cd1,media=cdrom,readonly=on" -device "ide-cd,drive=cd1,bus=ide.2")
-fi
-if [ "$ATTACH_ISO" = "1" ] && [ -f virtio-win.iso ]; then
-  DRIVES+=(-drive "file=virtio-win.iso,if=none,id=cd2,media=cdrom,readonly=on" -device "ide-cd,drive=cd2,bus=ide.3")
-fi
+# ---------- per-server config CD (user/password applied inside Windows at boot) ----------
+make_config_iso() {
+  [ -n "${WIN_PASSWORD:-}" ] || return 0
+  local d; d=$(mktemp -d "$TMPDIR/cfg.XXXXXX")
+  {
+    printf 'USERNAME=%s\r\n' "${WIN_USERNAME:-user}"
+    printf 'PASSWORD_B64=%s\r\n' "$(printf '%s' "$WIN_PASSWORD" | base64 -w0)"
+  } > "$d/config.txt"
+  genisoimage -quiet -J -r -V PTEROCFG -o ptero-config.iso "$d" 2>/dev/null
+  rm -rf "$d"
+}
 
-rm -f "$MON_SOCK"
-# shellcheck disable=SC2086
-qemu-system-x86_64 \
-  -name windows -machine q35,hpet=off "${ACCEL[@]}" \
-  -smp "$VM_CPUS" -m "$VM_RAM" \
-  -rtc base=localtime,clock=host,driftfix=slew \
-  "${DRIVES[@]}" \
-  -netdev "user,id=n0,${HOSTFWD}" "${NIC[@]}" \
-  -device qemu-xhci -device usb-tablet \
-  -vga std -display none -vnc 127.0.0.1:0,password=on \
-  -monitor "unix:${MON_SOCK},server,nowait" \
-  -boot menu=off \
-  $EXTRA_QEMU_ARGS \
-  >logs/qemu.log 2>&1 &
-QEMU_PID=$!
+start_qemu() {
+  local cache=writeback
+  if [ -f .install-phase ]; then
+    cache=unsafe
+    log "Kurulum asamasi: hizli disk modu (cache=unsafe). Kurulum bitince VM kendini kapatir ve normal modda yeniden acilir."
+  fi
+  make_config_iso
+  DRIVES=(-drive "file=${DISK_FILE},if=none,id=hd0,format=qcow2,cache=${cache},aio=threads,discard=unmap")
+  if [ "$DISK_BUS" = virtio ]; then
+    DRIVES+=(-device "virtio-blk-pci,drive=hd0,bootindex=1")
+    NIC=(-device "virtio-net-pci,netdev=n0")
+  else
+    DRIVES+=(-device "ide-hd,drive=hd0,bus=ide.0,bootindex=1")
+    NIC=(-device "e1000,netdev=n0")
+  fi
+  if [ "$ATTACH_ISO" = "1" ] && [ -f "$WIN_ISO" ] && [ ! -f .prebuilt ]; then
+    DRIVES+=(-drive "file=${WIN_ISO},if=none,id=cd0,media=cdrom,readonly=on" -device "ide-cd,drive=cd0,bus=ide.1,bootindex=2")
+  elif [ "$ATTACH_ISO" = "1" ] && [ ! -f .prebuilt ]; then
+    warn "ISO bulunamadi: $WIN_ISO (Windows zaten kuruluysa sorun yok)."
+  fi
+  if [ "$ATTACH_ISO" = "1" ] && [ -f unattend.iso ] && [ -f .install-phase ]; then
+    DRIVES+=(-drive "file=unattend.iso,if=none,id=cd1,media=cdrom,readonly=on" -device "ide-cd,drive=cd1,bus=ide.2")
+  fi
+  if [ "$ATTACH_ISO" = "1" ] && [ -f virtio-win.iso ]; then
+    DRIVES+=(-drive "file=virtio-win.iso,if=none,id=cd2,media=cdrom,readonly=on" -device "ide-cd,drive=cd2,bus=ide.3")
+  fi
+  if [ -f ptero-config.iso ]; then
+    DRIVES+=(-drive "file=ptero-config.iso,if=none,id=cd3,media=cdrom,readonly=on" -device "ide-cd,drive=cd3,bus=ide.4")
+  fi
 
-for _ in $(seq 1 30); do [ -S "$MON_SOCK" ] && break; sleep 0.5; done
-if ! kill -0 "$QEMU_PID" 2>/dev/null; then
-  err "QEMU baslatilamadi. logs/qemu.log:"; tail -n 20 logs/qemu.log; exit 1
-fi
-mon "set_password vnc ${VNC_PASSWORD:0:8}" || mon "change vnc password ${VNC_PASSWORD:0:8}"
+  rm -f "$MON_SOCK"
+  # shellcheck disable=SC2086
+  qemu-system-x86_64 \
+    -name windows -machine q35,hpet=off "${ACCEL[@]}" \
+    -smp "$VM_CPUS" -m "$VM_RAM" \
+    -rtc base=localtime,clock=host,driftfix=slew \
+    "${DRIVES[@]}" \
+    -netdev "user,id=n0,${HOSTFWD}" "${NIC[@]}" \
+    -device qemu-xhci -device usb-tablet \
+    -vga std -display none -vnc 127.0.0.1:0,password=on \
+    -monitor "unix:${MON_SOCK},server,nowait" \
+    -boot menu=off \
+    $EXTRA_QEMU_ARGS \
+    >>logs/qemu.log 2>&1 &
+  QEMU_PID=$!
+
+  for _ in $(seq 1 30); do [ -S "$MON_SOCK" ] && break; sleep 0.5; done
+  if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+    err "QEMU baslatilamadi. logs/qemu.log:"; tail -n 20 logs/qemu.log; exit 1
+  fi
+  mon "set_password vnc ${VNC_PASSWORD:0:8}" || mon "change vnc password ${VNC_PASSWORD:0:8}"
+}
+
+: > logs/qemu.log
+start_qemu
 [ ${#VNC_PASSWORD} -gt 8 ] && warn "VNC sifresi 8 karakterden uzun; sadece ilk 8 karakter gecerli."
 
 # ---------- noVNC ----------
@@ -269,6 +302,7 @@ graceful_stop() {
 trap graceful_stop TERM INT
 
 # ---------- console loop ----------
+while true; do
 while kill -0 "$QEMU_PID" 2>/dev/null; do
   read -r -t 2 cmd; rc=$?
   if [ $rc -gt 128 ]; then continue; fi        # timeout
@@ -287,6 +321,16 @@ while kill -0 "$QEMU_PID" 2>/dev/null; do
       *) warn "Bilinmeyen komut: $cmd (help yazin)" ;;
     esac
   fi
+done
+if [ -f .install-phase ]; then
+  wait "$QEMU_PID" 2>/dev/null
+  rm -f .install-phase; touch .installed
+  log "${C_G}Windows kurulumu tamamlandi.${C_0} VM normal (guvenli) disk moduyla yeniden baslatiliyor..."
+  start_qemu
+  log "Windows VM started"
+  continue
+fi
+break
 done
 log "VM kapandi."
 tail -n 5 logs/qemu.log

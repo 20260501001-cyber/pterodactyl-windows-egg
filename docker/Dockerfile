@@ -32,6 +32,7 @@ WORKDIR /home/container
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 COPY --chmod=755 winvm.sh /usr/local/bin/winvm
 COPY --chmod=755 make-unattend.sh /usr/local/bin/make-unattend
+COPY --chmod=755 firstboot.ps1 /usr/local/share/ptero/firstboot.ps1
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["/bin/bash", "/entrypoint.sh"]

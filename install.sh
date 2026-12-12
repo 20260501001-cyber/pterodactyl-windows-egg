@@ -17,7 +17,7 @@
 set -u
 
 apt-get update -qq >/dev/null 2>&1
-apt-get install -y -qq curl ca-certificates jq >/dev/null 2>&1
+apt-get install -y -qq curl ca-certificates jq unzip >/dev/null 2>&1
 
 mkdir -p /mnt/server && cd /mnt/server || exit 1
 mkdir -p logs tmp
@@ -147,7 +147,43 @@ resolve() {
   esac
 }
 
+# ---------- prebuilt disk image (built with KVM on GitHub Actions) ----------
+get_prebuilt() {
+  local repo="${PREBUILT_REPO:-20260501001-cyber/pterodactyl-windows-egg}" name="windows-${VERSION}"
+  local disk="${DISK_FILE:-disk.qcow2}" api art url
+  if [ -f "$disk" ] && [ "${WIPE_DISK_ON_REINSTALL:-0}" != "1" ]; then
+    say "$disk zaten var, hazir imaj indirilmedi (yeniden kurmak icin WIPE_DISK_ON_REINSTALL=1)."; return 0
+  fi
+  if [ -z "${PREBUILT_TOKEN:-}" ]; then
+    fail "INSTALL_MODE=prebuilt icin PREBUILT_TOKEN (GitHub token, Actions: read) gerekli."; return 1
+  fi
+  api=(-H "Authorization: Bearer ${PREBUILT_TOKEN}" -H "Accept: application/vnd.github+json")
+  art=$(curl -sSf "${api[@]}" "https://api.github.com/repos/${repo}/actions/artifacts?name=${name}&per_page=10") || { fail "GitHub API'ye erisilemedi (token/repo kontrol edin)."; return 1; }
+  url=$(echo "$art" | jq -r '[.artifacts[] | select(.expired==false)][0].archive_download_url // empty')
+  if [ -z "$url" ]; then
+    fail "'${name}' hazir imaji bulunamadi veya suresi dolmus. GitHub'da Actions > 'Build prebuilt Windows image' is akisini ${VERSION} icin calistirin."; return 1
+  fi
+  say "Hazir Windows imaji indiriliyor ($name, $(echo "$art" | jq -r '[.artifacts[] | select(.expired==false)][0].size_in_bytes / 1048576 | floor') MB)..."
+  rm -f prebuilt.zip
+  curl -fL --retry 5 --retry-delay 5 "${api[@]}" -o prebuilt.zip "$url" || { fail "Indirme basarisiz."; rm -f prebuilt.zip; return 1; }
+  rm -f "$disk" unattend.iso .install-phase
+  unzip -o -q prebuilt.zip -d prebuilt.tmp && rm -f prebuilt.zip || { fail "Arsiv acilamadi (disk alani yetmiyor olabilir)."; rm -rf prebuilt.zip prebuilt.tmp; return 1; }
+  mv -f prebuilt.tmp/disk.qcow2 "$disk"
+  cp -f prebuilt.tmp/iso-info .iso-info 2>/dev/null
+  rm -rf prebuilt.tmp
+  echo virtio > .disk-bus
+  touch .prebuilt .installed
+  say "Hazir imaj kuruldu. Ilk acilista kullanici adi/sifre paneldeki degiskenlerden ayarlanir."
+}
+
 # ---------- main ----------
+if [ "${INSTALL_MODE:-iso}" = "prebuilt" ]; then
+  get_prebuilt || exit 1
+  chown -R "$(stat -c %u:%g /mnt/server)" /mnt/server 2>/dev/null
+  say "Tamamlandi. Sunucuyu baslatin."
+  exit 0
+fi
+rm -f .prebuilt
 WANT_ID="${VERSION}|${WIN_ISO_URL:-}|${LANG_ID}"
 if [ -f "$ISO" ] && [ "$(cat .iso-source 2>/dev/null)" = "$WANT_ID" ] && [ "${FORCE_REDOWNLOAD:-0}" != "1" ]; then
   say "$ISO zaten indirilmis ($VERSION), atlandi. (FORCE_REDOWNLOAD=1 ile yeniden indirilir)"

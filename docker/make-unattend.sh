@@ -121,6 +121,26 @@ if [ "${DISABLE_DEFENDER:-0}" = "1" ]; then
   )
   LOGON_CMDS+=('powershell -NoProfile -Command "Set-MpPreference -DisableRealtimeMonitoring $true"')
 fi
+# PteroConfig startup task: applies panel user/password at every boot (see firstboot.ps1)
+FIRSTBOOT_PS1="${FIRSTBOOT_PS1:-/usr/local/share/ptero/firstboot.ps1}"
+if [ -f "$FIRSTBOOT_PS1" ]; then
+  cp "$FIRSTBOOT_PS1" "$WORK/firstboot.ps1"
+  SPEC_CMDS+=(
+    'cmd /c "md C:\ptero & for %d in (D E F G H I J K L) do @if exist %d:\firstboot.ps1 copy /y %d:\firstboot.ps1 C:\ptero\"'
+    'schtasks /Create /F /TN PteroConfig /SC ONSTART /RU SYSTEM /RL HIGHEST /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\ptero\firstboot.ps1"'
+  )
+fi
+
+# AUTO_SHUTDOWN=1: log on once automatically, run the first-logon commands, then power
+# off. The egg sees the shutdown and restarts the VM with safe disk settings.
+# BUILD_MODE=1: same, plus TRIM before shutdown (used to make prebuilt disk images).
+AUTOLOGON_XML=""
+if [ "${AUTO_SHUTDOWN:-0}" = "1" ] || [ "${BUILD_MODE:-0}" = "1" ]; then
+  AUTOLOGON_XML="<AutoLogon><Password><Value>$P</Value><PlainText>true</PlainText></Password><Enabled>true</Enabled><LogonCount>1</LogonCount><Username>$U</Username></AutoLogon>"
+  [ "${BUILD_MODE:-0}" = "1" ] && LOGON_CMDS+=('defrag C: /L')
+  LOGON_CMDS+=('shutdown /s /t 15 /c "Kurulum tamamlandi"')
+fi
+
 SPEC_XML=""; i=1
 for c in "${SPEC_CMDS[@]}"; do
   SPEC_XML+="        <RunSynchronousCommand wcm:action=\"add\"><Order>$i</Order><Path>$(xml_escape "$c")</Path></RunSynchronousCommand>"$'\n'; i=$((i+1))
@@ -220,6 +240,7 @@ $SPEC_XML      </RunSynchronous>
           </LocalAccount>
         </LocalAccounts>
       </UserAccounts>
+      $AUTOLOGON_XML
       <FirstLogonCommands>
 $LOGON_XML      </FirstLogonCommands>
     </component>

@@ -114,6 +114,28 @@ Sunucuyu başlatın. Konsolda şuna benzer bir blok çıkar:
 - Kurulum bitince **Uzak Masaüstü Bağlantısı** (`mstsc`) ile `bore.pub:41234` adresine `WIN_USERNAME` / `WIN_PASSWORD` ile bağlanın.
 - Kurulum bitince `ATTACH_ISO` değerini `0` yapabilirsiniz (ISO'yu silip disk alanı da kazanabilirsiniz).
 
+## Hazır imaj ile kurulum (KVM yoksa en hızlı yol)
+
+KVM olmayan bir node'da Windows'u ISO'dan kurmak saatler sürer. Bunun yerine Windows bir kez **GitHub'ın KVM'li
+sunucularında** (dakikalar içinde) kurulur, hazır disk olarak saklanır ve egg bu diski indirir.
+
+1. **İmajı derletin:** GitHub'da repo > **Actions** > **Build prebuilt Windows image** > **Run workflow** >
+   sürümü seçin (örn. `server2012r2-eval`). Yaklaşık 30-60 dakika sürer. Bitince çalıştırmanın altında
+   `windows-<sürüm>` adlı bir çıktı görürsünüz. Çıktı 90 gün saklanır; süresi dolunca iş akışını tekrar çalıştırın.
+2. **Token oluşturun:** [github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new)
+   > *Repository access: Only select repositories* > `pterodactyl-windows-egg` > *Permissions* > **Actions: Read-only** > Generate.
+3. **Panelde (admin):** sunucunun Startup ayarlarında `INSTALL_MODE=prebuilt`, `WIN_VERSION=server2012r2-eval`
+   (derlettiğiniz sürüm) ve `PREBUILT_TOKEN=<token>` yapın. Ardından `WIPE_DISK_ON_REINSTALL=1` yapıp **Reinstall** deyin.
+4. Sunucuyu başlatın. Windows doğrudan açılır. İlk açılışta `WIN_USERNAME` / `WIN_PASSWORD` Windows içinde otomatik
+   ayarlanır (1-2 dakika sürebilir). Şifre imajın içine gömülmez; her sunucu kendi şifresini kullanır.
+   Paneldeki şifreyi daha sonra değiştirip sunucuyu yeniden başlatırsanız Windows şifresi de güncellenir.
+
+Neden gizli? Hazır imaj Microsoft yazılımının bir kopyasıdır. Herkese açık yayınlamak lisans şartlarına aykırı olur.
+Bu yüzden imaj herkese açık bir dosya olarak değil, sadece sizin token'ınızla indirilebilen bir GitHub Actions çıktısı olarak saklanır.
+
+Deneme süresi: Değerlendirme sürümlerinin 180 günlük süresi imajın **kurulduğu gün** başlar. Süre azaldığında iş akışını
+tekrar çalıştırıp yeni imajla yeniden kurabilirsiniz.
+
 ## KVM yoksa (VPS'lerde sık görülür)
 
 `ls /dev/kvm` hata veriyor ve `egrep -c '(vmx|svm)' /proc/cpuinfo` sonucu `0` ise node'unuzda KVM yok. Egg yine çalışır
@@ -125,7 +147,9 @@ Egg bu durumda otomatik olarak şunları yapar:
 - **virtio** disk ve ağ sürücülerini indirip kurulumda otomatik yükler. Standart disk/ağ taklidinden belirgin şekilde hızlıdır.
 - Windows'u hafifletir (`OPTIMIZE=1`): arama dizini, SysMain, telemetri, animasyonlar, saydamlık ve zamanlanmış
   birleştirme kapanır, yüksek performans güç planı açılır.
-- QEMU'nun kendi belleği için RAM'den 768 MB pay bırakır.
+- QEMU'ya 1 GB çeviri önbelleği verir (`TCG_TB_SIZE`) ve bunu RAM hesabından otomatik düşer.
+- **Kurulum aşamasında** diski hızlı ama güvensiz modda (`cache=unsafe`) kullanır. Kurulum bitince Windows kendini
+  kapatır, egg bunu algılar ve VM'i normal (güvenli) disk moduyla otomatik yeniden açar. Bu sırada sunucuyu durdurmayın.
 
 **Öneriler (en hafiften ağıra):**
 1. `server2022-core` / `server2019-core`: Masaüstü yok, en hızlısı. Sadece komut satırı ve PowerShell gerekiyorsa.
@@ -152,6 +176,12 @@ En az 4 çekirdek ve 4-6 GB RAM verin. İlk kurulum KVM'siz **1-3 saat** sürebi
 
 `TUNNEL_TARGET`: `rdp`, `novnc` veya `both`. Cloudflare hızlı tünelde RDP desteklenmez.
 Cloudflare token modunda hedef portlar: noVNC = sunucunun ana portu, RDP = `RDP_PORT` (0 ise `13389`).
+
+## Şifre değiştirmek
+
+Windows içinde `C:\ptero\firstboot.ps1` her açılışta çalışır. Paneldeki `WIN_USERNAME` / `WIN_PASSWORD` değişirse
+sunucuyu yeniden başlatmanız yeterli; kullanıcı oluşturulur ya da şifresi güncellenir, RDP açık tutulur ve disk
+büyütüldüyse C: sürücüsü otomatik genişletilir. Günlük: `C:\ptero\firstboot.log`.
 
 ## Konsol komutları
 

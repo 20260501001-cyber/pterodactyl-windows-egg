@@ -1,0 +1,126 @@
+name: Build prebuilt Windows image
+
+# Installs Windows once on a GitHub runner WITH KVM (minutes instead of hours),
+# then stores the finished disk as a private workflow artifact. The egg's
+# INSTALL_MODE=prebuilt downloads it with a token, so no Windows image is
+# published publicly. The Windows user/password are NOT baked in: a temporary
+# build account is removed and the panel's WIN_USERNAME / WIN_PASSWORD are
+# applied at first boot by C:\ptero\firstboot.ps1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Windows version
+        type: choice
+        default: server2012r2-eval
+        options:
+          - server2012r2-eval
+          - server2019-core
+          - server2022-core
+          - server2019-eval
+          - server2022-eval
+          - win11-ltsc-eval
+      language:
+        description: Windows language (evaluation ISOs are mostly en-US)
+        default: en-US
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ inputs.version }}
+      W: /mnt/server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / /mnt
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage xorriso jq curl unzip socat netpbm >/dev/null
+
+      - name: Download Windows ISO and virtio drivers from Microsoft / Fedora
+        run: |
+          sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
+          sudo env WIN_VERSION="$VERSION" WIN_LOCALE="${{ inputs.language }}" ISO_FALLBACK=0 VIRTIO=1 bash install.sh
+          sudo chown -R "$(id -u):$(id -g)" "$W"
+          ls -lh "$W"
+
+      - name: Install Windows with KVM
+        run: |
+          cd "$W"
+          PASS="Pb$(openssl rand -hex 12)!9"
+          echo "::add-mask::$PASS"
+          qemu-img create -f qcow2 disk.qcow2 40G
+          WIN_USERNAME=ptero-build WIN_PASSWORD="$PASS" WIN_LOCALE="${{ inputs.language }}" BUILD_MODE=1 OPTIMIZE=1 VIRTIO=1 \
+            FIRSTBOOT_PS1="$GITHUB_WORKSPACE/docker/firstboot.ps1" TMPDIR=/tmp \
+            bash "$GITHUB_WORKSPACE/docker/make-unattend.sh" "$W"
+          BUS=$(cat .disk-bus)
+          case "$VERSION" in win11*|server2025*) CPU=max ;; *) CPU=Westmere ;; esac
+          if [ "$BUS" = virtio ]; then DISK=(-device virtio-blk-pci,drive=hd0,bootindex=1); NIC=(-device virtio-net-pci,netdev=n0)
+          else DISK=(-device ide-hd,drive=hd0,bus=ide.0,bootindex=1); NIC=(-device e1000,netdev=n0); fi
+          echo "disk bus: $BUS, cpu: $CPU"
+          qemu-system-x86_64 -name build -machine q35,hpet=off -accel kvm -cpu "$CPU" -smp 4 -m 8192 \
+            -rtc base=localtime,clock=host \
+            -drive file=disk.qcow2,if=none,id=hd0,format=qcow2,cache=unsafe,discard=unmap "${DISK[@]}" \
+            -drive file=windows.iso,if=none,id=cd0,media=cdrom,readonly=on -device ide-cd,drive=cd0,bus=ide.1,bootindex=2 \
+            -drive file=unattend.iso,if=none,id=cd1,media=cdrom,readonly=on -device ide-cd,drive=cd1,bus=ide.2 \
+            -netdev user,id=n0 "${NIC[@]}" -device qemu-xhci -device usb-tablet \
+            -vga std -display none -vnc 127.0.0.1:0 -monitor unix:/tmp/mon.sock,server,nowait -boot menu=off &
+          QPID=$!
+          # Windows powers itself off when setup + first logon are finished.
+          for i in $(seq 1 1080); do
+            kill -0 $QPID 2>/dev/null || break
+            if [ $((i % 30)) -eq 0 ]; then
+              echo "still installing... $((i/6)) min, disk $(du -h disk.qcow2 | cut -f1)"
+              echo "screendump /tmp/screen.ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1 || true
+            fi
+            sleep 10
+          done
+          if kill -0 $QPID 2>/dev/null; then
+            echo "screendump /tmp/screen.ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1; sleep 2
+            echo "::error::Windows setup did not finish in time"; kill $QPID; exit 1
+          fi
+          echo "Windows installed."
+
+      - name: Screenshot on failure
+        if: failure()
+        run: |
+          mkdir -p /tmp/shot
+          [ -f /tmp/screen.ppm ] && pnmtopng /tmp/screen.ppm > /tmp/shot/screen.png || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failure-screenshot-${{ inputs.version }}
+          path: /tmp/shot/
+          if-no-files-found: ignore
+
+      - name: Compress disk
+        run: |
+          mkdir -p /mnt/out
+          qemu-img convert -p -c -O qcow2 "$W/disk.qcow2" /mnt/out/disk.qcow2
+          cp "$W/.iso-info" /mnt/out/iso-info
+          ls -lh /mnt/out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ inputs.version }}
+          path: /mnt/out/
+          compression-level: 0
+          retention-days: 90
