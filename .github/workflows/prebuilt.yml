@@ -168,6 +168,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ inputs.version }}
-          path: $W/out/
+          path: ${{ env.W }}/out/
           compression-level: 0
           retention-days: 90
