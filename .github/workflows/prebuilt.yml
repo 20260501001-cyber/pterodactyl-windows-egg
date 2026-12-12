@@ -85,11 +85,17 @@ jobs:
             -vga std -display none -vnc 127.0.0.1:0 -monitor unix:/tmp/mon.sock,server,nowait -boot menu=off &
           QPID=$!
           # Windows powers itself off when setup + first logon are finished.
-          for i in $(seq 1 1080); do
+          for i in $(seq 1 540); do
             kill -0 $QPID 2>/dev/null || break
-            if [ $((i % 30)) -eq 0 ]; then
-              echo "still installing... $((i/6)) min, disk $(du -h disk.qcow2 | cut -f1)"
-              echo "screendump /tmp/screen.ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1 || true
+            if [ $((i % 18)) -eq 0 ]; then
+              M=$((i/6)); mkdir -p /tmp/shot
+              echo "still installing... ${M} min, disk $(du -h disk.qcow2 | cut -f1)"
+              echo "screendump /tmp/shot/screen-$(printf %03d $M).ppm" | socat - UNIX-CONNECT:/tmp/mon.sock >/dev/null 2>&1 || true
+              cp -f /tmp/shot/screen-$(printf %03d $M).ppm /tmp/screen.ppm 2>/dev/null || true
+              # Setup never touched the disk -> something is waiting on screen; stop early.
+              if [ $M -ge 24 ] && [ "$(stat -c %s disk.qcow2)" -lt 20000000 ]; then
+                echo "::error::Setup has not written to the disk after ${M} min (see screenshots artifact)"; kill $QPID; exit 1
+              fi
             fi
             sleep 10
           done
@@ -99,16 +105,17 @@ jobs:
           fi
           echo "Windows installed."
 
-      - name: Screenshot on failure
-        if: failure()
+      - name: Convert screenshots
+        if: always()
         run: |
           mkdir -p /tmp/shot
-          [ -f /tmp/screen.ppm ] && pnmtopng /tmp/screen.ppm > /tmp/shot/screen.png || true
+          for f in /tmp/shot/*.ppm; do [ -f "$f" ] && pnmtopng "$f" > "${f%.ppm}.png" && rm -f "$f"; done
+          ls /tmp/shot || true
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
-          name: failure-screenshot-${{ inputs.version }}
-          path: /tmp/shot/
+          name: screenshots-${{ inputs.version }}
+          path: /tmp/shot/*.png
           if-no-files-found: ignore
 
       - name: Compress disk
